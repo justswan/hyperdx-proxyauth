@@ -11,6 +11,9 @@ authenticating reverse proxy (Cloudflare Access, authentik) instead of HyperDX's
   ClickHouse rejects unknown custom settings, so add the prefix (`<custom_settings_prefixes>hyperdx_</custom_settings_prefixes>`)
   to the ClickHouse config **before** setting this. Leave the connection's own "setting prefix" field empty.
 
+The same queries always carry the user's email as `quota_key` too, with no config: it shows up unquoted in
+`system.query_log.quota_key` and `system.processes`, and allows per-user quotas (`KEYED BY client_key`).
+
 Only run HyperDX behind a proxy that sets **and overwrites** that header.
 
 ## Releases

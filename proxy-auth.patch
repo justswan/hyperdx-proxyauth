@@ -1,4 +1,4 @@
-From 34e6befec50a50f8eaf6bc87ad003015399d4533 Mon Sep 17 00:00:00 2001
+From 3e28a8343d5cad84512d6d57cc3f4599e15587f9 Mon Sep 17 00:00:00 2001
 From: Anatoly Lebedev <swan@justswan.org>
 Date: Thu, 10 Dec 2026 02:14:37 +0100
 Subject: [PATCH] auth: trust upstream proxy email header
@@ -6,17 +6,17 @@ Subject: [PATCH] auth: trust upstream proxy email header
  ClickHouse queries with the user (AUTH_PROXY_CLICKHOUSE_USER_SETTING)
 
 ---
- packages/api/src/clickhouse.ts                | 28 ++++++++++++
+ packages/api/src/clickhouse.ts                | 30 +++++++++++++
  packages/api/src/config.ts                    | 19 ++++++++
  packages/api/src/controllers/team.ts          |  4 ++
  packages/api/src/controllers/user.ts          | 23 ++++++++++
  .../api/src/mcp/tools/sources/listSources.ts  |  2 +-
  packages/api/src/middleware/auth.ts           | 45 ++++++++++++++++++-
- .../api/src/routers/api/clickhouseProxy.ts    |  6 ++-
- 7 files changed, 123 insertions(+), 4 deletions(-)
+ .../api/src/routers/api/clickhouseProxy.ts    | 10 ++++-
+ 7 files changed, 129 insertions(+), 4 deletions(-)
 
 diff --git a/packages/api/src/clickhouse.ts b/packages/api/src/clickhouse.ts
-index f9bb0091..8f7ca769 100644
+index f9bb0091..299badc3 100644
 --- a/packages/api/src/clickhouse.ts
 +++ b/packages/api/src/clickhouse.ts
 @@ -1,11 +1,23 @@
@@ -43,7 +43,7 @@ index f9bb0091..8f7ca769 100644
  const customLogger: ClickhouseLogger = {
    trace: ({ module, message, args }) =>
      logger.trace({ ...args, module }, message),
-@@ -23,4 +35,20 @@ export class ClickhouseClient extends BaseClickhouseClient {
+@@ -23,4 +35,22 @@ export class ClickhouseClient extends BaseClickhouseClient {
    constructor(options: ClickhouseClientOptions) {
      super({ ...options, customLogger: options.customLogger ?? customLogger });
    }
@@ -52,14 +52,16 @@ index f9bb0091..8f7ca769 100644
 +    props: QueryInputs<Format>,
 +  ): QueryInputs<Format> {
 +    const attributed = super.applyAttribution(props);
-+    const setting = config.AUTH_PROXY_CLICKHOUSE_USER_SETTING;
 +    const email = queryUserStore.getStore();
-+    if (!setting || !email) return attributed;
++    if (!email) return attributed;
++    const setting = config.AUTH_PROXY_CLICKHOUSE_USER_SETTING;
 +    return {
 +      ...attributed,
 +      clickhouse_settings: {
 +        ...attributed.clickhouse_settings,
-+        [setting]: email,
++        // reserved HTTP param, not a setting: lands in query_log.quota_key
++        quota_key: email,
++        ...(setting ? { [setting]: email } : {}),
 +      },
 +    };
 +  }
@@ -244,7 +246,7 @@ index 4e89fd33..9ecc796f 100644
      // Attach incident-remediation context to the trace and active span.
      setBusinessContext({
 diff --git a/packages/api/src/routers/api/clickhouseProxy.ts b/packages/api/src/routers/api/clickhouseProxy.ts
-index 01ed817e..6e0dc544 100644
+index 01ed817e..29fc8f2e 100644
 --- a/packages/api/src/routers/api/clickhouseProxy.ts
 +++ b/packages/api/src/routers/api/clickhouseProxy.ts
 @@ -5,7 +5,7 @@ import { performance } from 'perf_hooks';
@@ -256,10 +258,14 @@ index 01ed817e..6e0dc544 100644
  import { getConnectionById } from '@/controllers/connection';
  import { getNonNullUserWithTeam } from '@/middleware/auth';
  import { validateRequestHeaders } from '@/middleware/validation';
-@@ -237,6 +237,10 @@ const proxyMiddleware: RequestHandler =
+@@ -237,6 +237,14 @@ const proxyMiddleware: RequestHandler =
          }
        }
  
++      if (req.user?.email) {
++        // set, not append: overrides any quota_key the browser sent
++        searchParams.set('quota_key', req.user.email);
++      }
 +      if (AUTH_PROXY_CLICKHOUSE_USER_SETTING && req.user?.email) {
 +        searchParams.set(AUTH_PROXY_CLICKHOUSE_USER_SETTING, req.user.email);
 +      }
