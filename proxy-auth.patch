@@ -1,21 +1,73 @@
-From de8a963dad170fa3c400c1d97cd18d38306cb1bb Mon Sep 17 00:00:00 2001
+From 522f2a6bf5991d7fb5dcb180e48c29c92f8e1eba Mon Sep 17 00:00:00 2001
 From: Anatoly Lebedev <swan@justswan.org>
 Date: Thu, 10 Dec 2026 02:14:37 +0100
 Subject: [PATCH] auth: trust upstream proxy email header
- (AUTH_PROXY_EMAIL_HEADERS) + resolve team by AUTH_PROXY_TEAM_NAME
+ (AUTH_PROXY_EMAIL_HEADERS) + resolve team by AUTH_PROXY_TEAM_NAME + tag
+ ClickHouse queries with the user (AUTH_PROXY_CLICKHOUSE_USER_SETTING)
 
 ---
- packages/api/src/config.ts           | 15 ++++++++++
- packages/api/src/controllers/team.ts |  4 +++
- packages/api/src/controllers/user.ts | 23 +++++++++++++++
- packages/api/src/middleware/auth.ts  | 42 +++++++++++++++++++++++++++-
- 4 files changed, 83 insertions(+), 1 deletion(-)
+ packages/api/src/clickhouse.ts                | 28 ++++++++++++
+ packages/api/src/config.ts                    | 19 ++++++++
+ packages/api/src/controllers/team.ts          |  4 ++
+ packages/api/src/controllers/user.ts          | 23 ++++++++++
+ packages/api/src/middleware/auth.ts           | 45 ++++++++++++++++++-
+ .../api/src/routers/api/clickhouseProxy.ts    |  6 ++-
+ 6 files changed, 122 insertions(+), 3 deletions(-)
 
+diff --git a/packages/api/src/clickhouse.ts b/packages/api/src/clickhouse.ts
+index f9bb0091..8f7ca769 100644
+--- a/packages/api/src/clickhouse.ts
++++ b/packages/api/src/clickhouse.ts
+@@ -1,11 +1,23 @@
++import { AsyncLocalStorage } from 'node:async_hooks';
++
+ import type {
+   ClickhouseClientOptions,
++  DataFormat,
+   Logger as ClickhouseLogger,
++  QueryInputs,
+ } from '@hyperdx/common-utils/dist/clickhouse';
+ import { ClickhouseClient as BaseClickhouseClient } from '@hyperdx/common-utils/dist/clickhouse/node';
+ 
++import * as config from '@/config';
+ import logger from '@/utils/logger';
+ 
++const queryUserStore = new AsyncLocalStorage<string>();
++
++/** Runs fn with `email` attached to every ClickHouse query it issues. */
++export function withQueryUser<T>(email: string | undefined, fn: () => T): T {
++  return email ? queryUserStore.run(email, fn) : fn();
++}
++
+ const customLogger: ClickhouseLogger = {
+   trace: ({ module, message, args }) =>
+     logger.trace({ ...args, module }, message),
+@@ -23,4 +35,20 @@ export class ClickhouseClient extends BaseClickhouseClient {
+   constructor(options: ClickhouseClientOptions) {
+     super({ ...options, customLogger: options.customLogger ?? customLogger });
+   }
++
++  protected applyAttribution<Format extends DataFormat>(
++    props: QueryInputs<Format>,
++  ): QueryInputs<Format> {
++    const attributed = super.applyAttribution(props);
++    const setting = config.AUTH_PROXY_CLICKHOUSE_USER_SETTING;
++    const email = queryUserStore.getStore();
++    if (!setting || !email) return attributed;
++    return {
++      ...attributed,
++      clickhouse_settings: {
++        ...attributed.clickhouse_settings,
++        [setting]: email,
++      },
++    };
++  }
+ }
 diff --git a/packages/api/src/config.ts b/packages/api/src/config.ts
-index 2fb4e311..827f7255 100644
+index 2fb4e311..7ea4f0eb 100644
 --- a/packages/api/src/config.ts
 +++ b/packages/api/src/config.ts
-@@ -68,6 +68,21 @@ export const RUN_SCHEDULED_TASKS_EXTERNALLY =
+@@ -68,6 +68,25 @@ export const RUN_SCHEDULED_TASKS_EXTERNALLY =
  // utils/tokenEncryption.ts.
  export const TOKEN_ENCRYPTION_KEY = env.TOKEN_ENCRYPTION_KEY;
  
@@ -33,6 +85,10 @@ index 2fb4e311..827f7255 100644
 +// Team (by name) that proxy-authenticated users are attached to and that getTeam
 +// resolves to. Leave unset to fall back to the single team (Team.findOne).
 +export const AUTH_PROXY_TEAM_NAME = env.AUTH_PROXY_TEAM_NAME as string | undefined;
++// ClickHouse custom setting that carries the user's email into system.query_log
++// on every query; must match custom_settings_prefixes in ClickHouse.
++export const AUTH_PROXY_CLICKHOUSE_USER_SETTING =
++  (env.AUTH_PROXY_CLICKHOUSE_USER_SETTING as string) || undefined;
 +
  // Only used to bootstrap empty instances
  export const DEFAULT_CONNECTIONS = env.DEFAULT_CONNECTIONS;
@@ -96,12 +152,14 @@ index e3e9e817..7c392e64 100644
    return User.find({ team, ...NOT_VIRTUAL }).sort({ createdAt: 1 });
  }
 diff --git a/packages/api/src/middleware/auth.ts b/packages/api/src/middleware/auth.ts
-index 4e89fd33..83a6819b 100644
+index 4e89fd33..9ecc796f 100644
 --- a/packages/api/src/middleware/auth.ts
 +++ b/packages/api/src/middleware/auth.ts
-@@ -4,7 +4,11 @@ import type { NextFunction, Request, Response } from 'express';
+@@ -3,8 +3,13 @@ import { Connection } from '@hyperdx/common-utils/dist/types';
+ import type { NextFunction, Request, Response } from 'express';
  import { serializeError } from 'serialize-error';
  
++import { withQueryUser } from '@/clickhouse';
  import * as config from '@/config';
 -import { findUserByAccessKey, ORG_API_KEY_PREFIX } from '@/controllers/user';
 +import {
@@ -112,7 +170,16 @@ index 4e89fd33..83a6819b 100644
  import type { UserDocument } from '@/models/user';
  import {
    getActiveTraceId,
-@@ -170,6 +174,42 @@ export function isUserAuthenticated(
+@@ -142,7 +147,7 @@ function nextWithQueryAttribution(req: Request, next: NextFunction): void {
+       label: req.baseUrl || undefined,
+       trace: getActiveTraceId(),
+     },
+-    () => next(),
++    () => withQueryUser(req.user?.email, next),
+   );
+ }
+ 
+@@ -170,6 +175,42 @@ export function isUserAuthenticated(
      return nextWithQueryAttribution(req, next);
    }
  
@@ -155,6 +222,30 @@ index 4e89fd33..83a6819b 100644
    if (req.isAuthenticated()) {
      // Attach incident-remediation context to the trace and active span.
      setBusinessContext({
+diff --git a/packages/api/src/routers/api/clickhouseProxy.ts b/packages/api/src/routers/api/clickhouseProxy.ts
+index 01ed817e..6e0dc544 100644
+--- a/packages/api/src/routers/api/clickhouseProxy.ts
++++ b/packages/api/src/routers/api/clickhouseProxy.ts
+@@ -5,7 +5,7 @@ import { performance } from 'perf_hooks';
+ import { z } from 'zod/v3';
+ import { validateRequest } from 'zod-express-middleware';
+ 
+-import { CODE_VERSION } from '@/config';
++import { AUTH_PROXY_CLICKHOUSE_USER_SETTING, CODE_VERSION } from '@/config';
+ import { getConnectionById } from '@/controllers/connection';
+ import { getNonNullUserWithTeam } from '@/middleware/auth';
+ import { validateRequestHeaders } from '@/middleware/validation';
+@@ -237,6 +237,10 @@ const proxyMiddleware: RequestHandler =
+         }
+       }
+ 
++      if (AUTH_PROXY_CLICKHOUSE_USER_SETTING && req.user?.email) {
++        searchParams.set(AUTH_PROXY_CLICKHOUSE_USER_SETTING, req.user.email);
++      }
++
+       return `${pathname}?${searchParams.toString()}`;
+     },
+     router: _req => {
 -- 
 2.55.0
 
