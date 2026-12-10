@@ -1,6 +1,6 @@
-From 34ec238dec86cf0dce5ac8e616978bf4e68ac5fd Mon Sep 17 00:00:00 2001
+From de8a963dad170fa3c400c1d97cd18d38306cb1bb Mon Sep 17 00:00:00 2001
 From: Anatoly Lebedev <swan@justswan.org>
-Date: Thu, 12 Nov 2026 09:38:10 +0100
+Date: Thu, 10 Dec 2026 02:14:37 +0100
 Subject: [PATCH] auth: trust upstream proxy email header
  (AUTH_PROXY_EMAIL_HEADERS) + resolve team by AUTH_PROXY_TEAM_NAME
 
@@ -12,10 +12,10 @@ Subject: [PATCH] auth: trust upstream proxy email header
  4 files changed, 83 insertions(+), 1 deletion(-)
 
 diff --git a/packages/api/src/config.ts b/packages/api/src/config.ts
-index 9ac7104a..492e6179 100644
+index 2fb4e311..827f7255 100644
 --- a/packages/api/src/config.ts
 +++ b/packages/api/src/config.ts
-@@ -65,6 +65,21 @@ export const RUN_SCHEDULED_TASKS_EXTERNALLY =
+@@ -68,6 +68,21 @@ export const RUN_SCHEDULED_TASKS_EXTERNALLY =
  // utils/tokenEncryption.ts.
  export const TOKEN_ENCRYPTION_KEY = env.TOKEN_ENCRYPTION_KEY;
  
@@ -53,7 +53,7 @@ index 6fd5bba1..84e5316b 100644
  }
  
 diff --git a/packages/api/src/controllers/user.ts b/packages/api/src/controllers/user.ts
-index 51e8a451..0b51d2e7 100644
+index e3e9e817..7c392e64 100644
 --- a/packages/api/src/controllers/user.ts
 +++ b/packages/api/src/controllers/user.ts
 @@ -5,8 +5,10 @@ import crypto from 'crypto';
@@ -96,13 +96,13 @@ index 51e8a451..0b51d2e7 100644
    return User.find({ team, ...NOT_VIRTUAL }).sort({ createdAt: 1 });
  }
 diff --git a/packages/api/src/middleware/auth.ts b/packages/api/src/middleware/auth.ts
-index f33ae6ce..c68b7168 100644
+index 4e89fd33..83a6819b 100644
 --- a/packages/api/src/middleware/auth.ts
 +++ b/packages/api/src/middleware/auth.ts
-@@ -5,7 +5,11 @@ import { serializeError } from 'serialize-error';
+@@ -4,7 +4,11 @@ import type { NextFunction, Request, Response } from 'express';
+ import { serializeError } from 'serialize-error';
  
  import * as config from '@/config';
- import { touchOrgApiKeyLastUsed } from '@/controllers/orgApiKey';
 -import { findUserByAccessKey, ORG_API_KEY_PREFIX } from '@/controllers/user';
 +import {
 +  findOrCreateProxyUser,
@@ -112,7 +112,7 @@ index f33ae6ce..c68b7168 100644
  import type { UserDocument } from '@/models/user';
  import {
    getActiveTraceId,
-@@ -174,6 +178,42 @@ export function isUserAuthenticated(
+@@ -170,6 +174,42 @@ export function isUserAuthenticated(
      return nextWithQueryAttribution(req, next);
    }
  
@@ -156,5 +156,5 @@ index f33ae6ce..c68b7168 100644
      // Attach incident-remediation context to the trace and active span.
      setBusinessContext({
 -- 
-2.54.0 (Apple Git-157)
+2.55.0
 
