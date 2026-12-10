@@ -1,4 +1,4 @@
-From 522f2a6bf5991d7fb5dcb180e48c29c92f8e1eba Mon Sep 17 00:00:00 2001
+From 34e6befec50a50f8eaf6bc87ad003015399d4533 Mon Sep 17 00:00:00 2001
 From: Anatoly Lebedev <swan@justswan.org>
 Date: Thu, 10 Dec 2026 02:14:37 +0100
 Subject: [PATCH] auth: trust upstream proxy email header
@@ -10,9 +10,10 @@ Subject: [PATCH] auth: trust upstream proxy email header
  packages/api/src/config.ts                    | 19 ++++++++
  packages/api/src/controllers/team.ts          |  4 ++
  packages/api/src/controllers/user.ts          | 23 ++++++++++
+ .../api/src/mcp/tools/sources/listSources.ts  |  2 +-
  packages/api/src/middleware/auth.ts           | 45 ++++++++++++++++++-
  .../api/src/routers/api/clickhouseProxy.ts    |  6 ++-
- 6 files changed, 122 insertions(+), 3 deletions(-)
+ 7 files changed, 123 insertions(+), 4 deletions(-)
 
 diff --git a/packages/api/src/clickhouse.ts b/packages/api/src/clickhouse.ts
 index f9bb0091..8f7ca769 100644
@@ -151,6 +152,26 @@ index e3e9e817..7c392e64 100644
  export function findUsersByTeam(team: string | ObjectId) {
    return User.find({ team, ...NOT_VIRTUAL }).sort({ createdAt: 1 });
  }
+diff --git a/packages/api/src/mcp/tools/sources/listSources.ts b/packages/api/src/mcp/tools/sources/listSources.ts
+index 28e9bdbf..626e6246 100644
+--- a/packages/api/src/mcp/tools/sources/listSources.ts
++++ b/packages/api/src/mcp/tools/sources/listSources.ts
+@@ -3,7 +3,6 @@ import type {
+   DataFormat,
+   QueryInputs,
+ } from '@hyperdx/common-utils/dist/clickhouse';
+-import { ClickhouseClient } from '@hyperdx/common-utils/dist/clickhouse/node';
+ import {
+   Metadata,
+   MetadataCache,
+@@ -12,6 +11,7 @@ import {
+ import { SourceKind } from '@hyperdx/common-utils/dist/types';
+ import { z } from 'zod/v3';
+ 
++import { ClickhouseClient } from '@/clickhouse';
+ import { READ_ONLY_TOOL } from '@/mcp/tools/annotations';
+ import type { McpContext, ToolRegistrar } from '@/mcp/tools/types';
+ import { getMcpConnection, getMcpConnections } from '@/mcp/utils/connections';
 diff --git a/packages/api/src/middleware/auth.ts b/packages/api/src/middleware/auth.ts
 index 4e89fd33..9ecc796f 100644
 --- a/packages/api/src/middleware/auth.ts
