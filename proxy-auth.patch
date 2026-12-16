@@ -1,4 +1,4 @@
-From 3d0c4b87c11a8c2a7064690b1532fe2ff9f7607f Mon Sep 17 00:00:00 2001
+From 3a9a45dd3d5a3cc2d89080dae079b5e259fe56fc Mon Sep 17 00:00:00 2001
 From: Anatoly Lebedev <swan@justswan.org>
 Date: Thu, 10 Dec 2026 02:14:37 +0100
 Subject: [PATCH] auth: trust upstream proxy email header
@@ -6,22 +6,22 @@ Subject: [PATCH] auth: trust upstream proxy email header
  ClickHouse queries with the user (AUTH_PROXY_CLICKHOUSE_USER_SETTING)
 
 ---
- packages/api/src/clickhouse.ts                | 30 ++++++++++++
- packages/api/src/config.ts                    | 19 ++++++++
+ packages/api/src/clickhouse.ts                | 43 +++++++++++++++++
+ packages/api/src/config.ts                    | 24 ++++++++++
  packages/api/src/controllers/team.ts          |  4 ++
  packages/api/src/controllers/user.ts          | 23 +++++++++
- packages/api/src/mcp/app.ts                   | 12 ++++-
+ packages/api/src/mcp/app.ts                   | 19 ++++++--
  .../api/src/mcp/tools/sources/listSources.ts  |  2 +-
  packages/api/src/middleware/auth.ts           | 47 ++++++++++++++++++-
  .../api/src/routers/api/clickhouseProxy.ts    | 10 +++-
  packages/common-utils/src/clickhouse/node.ts  |  6 ++-
- 9 files changed, 147 insertions(+), 6 deletions(-)
+ 9 files changed, 170 insertions(+), 8 deletions(-)
 
 diff --git a/packages/api/src/clickhouse.ts b/packages/api/src/clickhouse.ts
-index f9bb0091..299badc3 100644
+index f9bb0091..2cf0ad12 100644
 --- a/packages/api/src/clickhouse.ts
 +++ b/packages/api/src/clickhouse.ts
-@@ -1,11 +1,23 @@
+@@ -1,11 +1,33 @@
 +import { AsyncLocalStorage } from 'node:async_hooks';
 +
  import type {
@@ -42,10 +42,20 @@ index f9bb0091..299badc3 100644
 +  return email ? queryUserStore.run(email, fn) : fn();
 +}
 +
++const queryClientStore = new AsyncLocalStorage<string>();
++
++/** Runs fn with the client name (e.g. MCP) on every ClickHouse query. */
++export function withQueryClient<T>(
++  client: string | undefined,
++  fn: () => T,
++): T {
++  return client ? queryClientStore.run(client, fn) : fn();
++}
++
  const customLogger: ClickhouseLogger = {
    trace: ({ module, message, args }) =>
      logger.trace({ ...args, module }, message),
-@@ -23,4 +35,22 @@ export class ClickhouseClient extends BaseClickhouseClient {
+@@ -23,4 +45,25 @@ export class ClickhouseClient extends BaseClickhouseClient {
    constructor(options: ClickhouseClientOptions) {
      super({ ...options, customLogger: options.customLogger ?? customLogger });
    }
@@ -57,6 +67,8 @@ index f9bb0091..299badc3 100644
 +    const email = queryUserStore.getStore();
 +    if (!email) return attributed;
 +    const setting = config.AUTH_PROXY_CLICKHOUSE_USER_SETTING;
++    const clientSetting = config.AUTH_PROXY_CLICKHOUSE_CLIENT_SETTING;
++    const client = queryClientStore.getStore();
 +    return {
 +      ...attributed,
 +      clickhouse_settings: {
@@ -64,15 +76,16 @@ index f9bb0091..299badc3 100644
 +        // reserved HTTP param, not a setting: lands in query_log.quota_key
 +        quota_key: email,
 +        ...(setting ? { [setting]: email } : {}),
++        ...(clientSetting && client ? { [clientSetting]: client } : {}),
 +      },
 +    };
 +  }
  }
 diff --git a/packages/api/src/config.ts b/packages/api/src/config.ts
-index 2fb4e311..7ea4f0eb 100644
+index 2fb4e311..45f72cfe 100644
 --- a/packages/api/src/config.ts
 +++ b/packages/api/src/config.ts
-@@ -68,6 +68,25 @@ export const RUN_SCHEDULED_TASKS_EXTERNALLY =
+@@ -68,6 +68,30 @@ export const RUN_SCHEDULED_TASKS_EXTERNALLY =
  // utils/tokenEncryption.ts.
  export const TOKEN_ENCRYPTION_KEY = env.TOKEN_ENCRYPTION_KEY;
  
@@ -94,6 +107,11 @@ index 2fb4e311..7ea4f0eb 100644
 +// on every query; must match custom_settings_prefixes in ClickHouse.
 +export const AUTH_PROXY_CLICKHOUSE_USER_SETTING =
 +  (env.AUTH_PROXY_CLICKHOUSE_USER_SETTING as string) || undefined;
++// MCP client (User-Agent) under the user setting's prefix: hyperdx_client.
++export const AUTH_PROXY_CLICKHOUSE_CLIENT_SETTING =
++  AUTH_PROXY_CLICKHOUSE_USER_SETTING?.includes('_')
++    ? `${AUTH_PROXY_CLICKHOUSE_USER_SETTING.split('_')[0]}_client`
++    : undefined;
 +
  // Only used to bootstrap empty instances
  export const DEFAULT_CONNECTIONS = env.DEFAULT_CONNECTIONS;
@@ -157,18 +175,19 @@ index e3e9e817..7c392e64 100644
    return User.find({ team, ...NOT_VIRTUAL }).sort({ createdAt: 1 });
  }
 diff --git a/packages/api/src/mcp/app.ts b/packages/api/src/mcp/app.ts
-index 99049afa..bafd290f 100644
+index 99049afa..f2e8f7b9 100644
 --- a/packages/api/src/mcp/app.ts
 +++ b/packages/api/src/mcp/app.ts
-@@ -2,6 +2,7 @@ import { localhostHostValidation } from '@modelcontextprotocol/sdk/server/middle
+@@ -2,6 +2,8 @@ import { localhostHostValidation } from '@modelcontextprotocol/sdk/server/middle
  import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
  import express from 'express';
  
++import { withQueryClient } from '@/clickhouse';
 +import { getProxyEmail, isUserAuthenticated } from '@/middleware/auth';
  import { parseBody } from '@/middleware/bodyParser';
  import { orgKeyAuthChain } from '@/middleware/orgApiKeySurface';
  import { setBusinessContext } from '@/utils/instrumentation';
-@@ -41,7 +42,16 @@ const methodNotAllowed = (_req: express.Request, res: express.Response) => {
+@@ -41,7 +43,16 @@ const methodNotAllowed = (_req: express.Request, res: express.Response) => {
  app.get('/', mcpRateLimiter, methodNotAllowed);
  app.delete('/', mcpRateLimiter, methodNotAllowed);
  
@@ -186,6 +205,19 @@ index 99049afa..bafd290f 100644
  
  app.post('/', authorizePost, async (req, res) => {
    const transport = new StreamableHTTPServerTransport({
+@@ -79,8 +90,10 @@ app.post('/', authorizePost, async (req, res) => {
+   const server = createServer(context);
+ 
+   try {
+-    await server.connect(transport);
+-    await transport.handleRequest(req, res, req.body);
++    await withQueryClient(context.mcpClient?.name, async () => {
++      await server.connect(transport);
++      await transport.handleRequest(req, res, req.body);
++    });
+   } finally {
+     await server.close();
+     await transport.close();
 diff --git a/packages/api/src/mcp/tools/sources/listSources.ts b/packages/api/src/mcp/tools/sources/listSources.ts
 index 28e9bdbf..626e6246 100644
 --- a/packages/api/src/mcp/tools/sources/listSources.ts

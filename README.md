@@ -9,7 +9,8 @@ authenticating reverse proxy (Cloudflare Access, authentik) instead of HyperDX's
 - `AUTH_PROXY_CLICKHOUSE_USER_SETTING` — ClickHouse custom setting (e.g. `hyperdx_user`) set to the user's email on
   every query made for a request: UI queries via `/clickhouse-proxy`, API routes, MCP, External API, and HyperDX's
   own probes during that request (`version()`, Cloud detection). Alerts and other background tasks have no user.
-  Read it as `Settings['hyperdx_user']` in `system.query_log`.
+  Read it as `Settings['hyperdx_user']` in `system.query_log`. MCP queries also carry the client from the request's
+  User-Agent under the same prefix, e.g. `Settings['hyperdx_client']` = `cloudflare-mcp-portal` or `claude-code`.
   ClickHouse rejects unknown custom settings, so add the prefix (`<custom_settings_prefixes>hyperdx_</custom_settings_prefixes>`)
   to the ClickHouse config **before** setting this. Leave the connection's own "setting prefix" field empty.
 
