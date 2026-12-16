@@ -1,4 +1,4 @@
-From 3e28a8343d5cad84512d6d57cc3f4599e15587f9 Mon Sep 17 00:00:00 2001
+From 3d0c4b87c11a8c2a7064690b1532fe2ff9f7607f Mon Sep 17 00:00:00 2001
 From: Anatoly Lebedev <swan@justswan.org>
 Date: Thu, 10 Dec 2026 02:14:37 +0100
 Subject: [PATCH] auth: trust upstream proxy email header
@@ -6,15 +6,16 @@ Subject: [PATCH] auth: trust upstream proxy email header
  ClickHouse queries with the user (AUTH_PROXY_CLICKHOUSE_USER_SETTING)
 
 ---
- packages/api/src/clickhouse.ts                | 30 +++++++++++++
+ packages/api/src/clickhouse.ts                | 30 ++++++++++++
  packages/api/src/config.ts                    | 19 ++++++++
  packages/api/src/controllers/team.ts          |  4 ++
- packages/api/src/controllers/user.ts          | 23 ++++++++++
- packages/api/src/mcp/app.ts                   | 18 +++++++-
+ packages/api/src/controllers/user.ts          | 23 +++++++++
+ packages/api/src/mcp/app.ts                   | 12 ++++-
  .../api/src/mcp/tools/sources/listSources.ts  |  2 +-
- packages/api/src/middleware/auth.ts           | 45 ++++++++++++++++++-
- .../api/src/routers/api/clickhouseProxy.ts    | 10 ++++-
- 8 files changed, 146 insertions(+), 5 deletions(-)
+ packages/api/src/middleware/auth.ts           | 47 ++++++++++++++++++-
+ .../api/src/routers/api/clickhouseProxy.ts    | 10 +++-
+ packages/common-utils/src/clickhouse/node.ts  |  6 ++-
+ 9 files changed, 147 insertions(+), 6 deletions(-)
 
 diff --git a/packages/api/src/clickhouse.ts b/packages/api/src/clickhouse.ts
 index f9bb0091..299badc3 100644
@@ -156,19 +157,18 @@ index e3e9e817..7c392e64 100644
    return User.find({ team, ...NOT_VIRTUAL }).sort({ createdAt: 1 });
  }
 diff --git a/packages/api/src/mcp/app.ts b/packages/api/src/mcp/app.ts
-index 99049afa..a435f93b 100644
+index 99049afa..bafd290f 100644
 --- a/packages/api/src/mcp/app.ts
 +++ b/packages/api/src/mcp/app.ts
-@@ -2,6 +2,8 @@ import { localhostHostValidation } from '@modelcontextprotocol/sdk/server/middle
+@@ -2,6 +2,7 @@ import { localhostHostValidation } from '@modelcontextprotocol/sdk/server/middle
  import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
  import express from 'express';
  
-+import * as config from '@/config';
-+import { isUserAuthenticated } from '@/middleware/auth';
++import { getProxyEmail, isUserAuthenticated } from '@/middleware/auth';
  import { parseBody } from '@/middleware/bodyParser';
  import { orgKeyAuthChain } from '@/middleware/orgApiKeySurface';
  import { setBusinessContext } from '@/utils/instrumentation';
-@@ -41,7 +43,21 @@ const methodNotAllowed = (_req: express.Request, res: express.Response) => {
+@@ -41,7 +42,16 @@ const methodNotAllowed = (_req: express.Request, res: express.Response) => {
  app.get('/', mcpRateLimiter, methodNotAllowed);
  app.delete('/', mcpRateLimiter, methodNotAllowed);
  
@@ -177,15 +177,10 @@ index 99049afa..a435f93b 100644
 +
 +// A request with the proxy email header is that user. A request without it
 +// authenticates with an access key.
-+const mcpAuth: express.RequestHandler = (req, res, next) => {
-+  const hasProxyEmail = config.AUTH_PROXY_EMAIL_HEADERS.some(header => {
-+    const raw = req.headers[header];
-+    return Boolean((Array.isArray(raw) ? raw[0] : raw)?.trim());
-+  });
-+  return hasProxyEmail
++const mcpAuth: express.RequestHandler = (req, res, next) =>
++  getProxyEmail(req)
 +    ? isUserAuthenticated(req, res, next)
 +    : accessKeyAuth(req, res, next);
-+};
 +
 +const authorizePost = [mcpRateLimiter, mcpAuth, ...parseBody];
  
@@ -212,7 +207,7 @@ index 28e9bdbf..626e6246 100644
  import type { McpContext, ToolRegistrar } from '@/mcp/tools/types';
  import { getMcpConnection, getMcpConnections } from '@/mcp/utils/connections';
 diff --git a/packages/api/src/middleware/auth.ts b/packages/api/src/middleware/auth.ts
-index 4e89fd33..9ecc796f 100644
+index 4e89fd33..a0adcfd0 100644
 --- a/packages/api/src/middleware/auth.ts
 +++ b/packages/api/src/middleware/auth.ts
 @@ -3,8 +3,13 @@ import { Connection } from '@hyperdx/common-utils/dist/types';
@@ -230,7 +225,7 @@ index 4e89fd33..9ecc796f 100644
  import type { UserDocument } from '@/models/user';
  import {
    getActiveTraceId,
-@@ -142,7 +147,7 @@ function nextWithQueryAttribution(req: Request, next: NextFunction): void {
+@@ -142,10 +147,20 @@ function nextWithQueryAttribution(req: Request, next: NextFunction): void {
        label: req.baseUrl || undefined,
        trace: getActiveTraceId(),
      },
@@ -239,21 +234,26 @@ index 4e89fd33..9ecc796f 100644
    );
  }
  
-@@ -170,6 +175,42 @@ export function isUserAuthenticated(
++/** The email the upstream proxy verified: first non-empty AUTH_PROXY_EMAIL_HEADERS. */
++export function getProxyEmail(req: Request): string | undefined {
++  for (const header of config.AUTH_PROXY_EMAIL_HEADERS) {
++    const raw = req.headers[header];
++    const value = (Array.isArray(raw) ? raw[0] : raw)?.trim();
++    if (value) return value;
++  }
++  return undefined;
++}
++
+ export function isUserAuthenticated(
+   req: Request,
+   res: Response,
+@@ -170,6 +185,34 @@ export function isUserAuthenticated(
      return nextWithQueryAttribution(req, next);
    }
  
 +  if (config.AUTH_PROXY_EMAIL_HEADERS.length > 0) {
 +    // Trust an email header set by an upstream authenticating proxy.
-+    let email: string | undefined;
-+    for (const header of config.AUTH_PROXY_EMAIL_HEADERS) {
-+      const raw = req.headers[header];
-+      const value = (Array.isArray(raw) ? raw[0] : raw)?.trim();
-+      if (value) {
-+        email = value;
-+        break;
-+      }
-+    }
++    const email = getProxyEmail(req);
 +    if (!email) {
 +      return res.sendStatus(401);
 +    }
@@ -310,6 +310,23 @@ index 01ed817e..29fc8f2e 100644
        return `${pathname}?${searchParams.toString()}`;
      },
      router: _req => {
+diff --git a/packages/common-utils/src/clickhouse/node.ts b/packages/common-utils/src/clickhouse/node.ts
+index ffad8afc..51e4e3da 100644
+--- a/packages/common-utils/src/clickhouse/node.ts
++++ b/packages/common-utils/src/clickhouse/node.ts
+@@ -154,7 +154,11 @@ export class ClickhouseClient extends BaseClickhouseClient {
+   }: QueryInputs<Format>): Promise<BaseResultSet<ReadableStream, Format>> {
+     this.logQuery(query, query_params);
+ 
+-    let clickhouseSettings: ClickHouseSettings | undefined;
++    // Skipping processing keeps the caller's settings: log_comment, quota_key.
++    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- client library type mismatch, see below
++    let clickhouseSettings = externalClickhouseSettings as
++      | ClickHouseSettings
++      | undefined;
+     // If this is the settings query, we must not process the clickhouse settings, or else we will infinitely recurse
+     if (!shouldSkipApplySettings) {
+       const neutralSettings = await this.processClickhouseSettings({
 -- 
 2.55.0
 
