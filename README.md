@@ -23,8 +23,8 @@ Only run HyperDX behind a proxy that sets **and overwrites** that header.
 ## Releases
 
 `release.yml` runs daily: it applies `proxy-auth.patch` to the latest upstream `@hyperdx/app@X`,
-builds the `prod` image (not pushed) and publishes release `X` with the patch attached.
-Consumers build their own images from the release.
+builds the `prod` image, pushes it as `ghcr.io/justswan/hyperdx:X-proxyauth` (amd64) and publishes release `X`
+with the patch attached. Use that image or build your own from the release.
 
 A release is published once per version: a changed patch for an already released `X` is not republished.
 Delete the release (`gh release delete X --cleanup-tag -y`) and run `release` manually.

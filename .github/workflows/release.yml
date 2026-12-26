@@ -1,6 +1,6 @@
 name: release
 
-# Daily: apply proxy-auth.patch to the latest upstream HyperDX release; if it builds, publish a release with the same version.
+# Daily: apply proxy-auth.patch to the latest upstream HyperDX release; if it builds, push the image to GHCR and publish a release with the same version.
 
 on:
   schedule:
@@ -10,9 +10,11 @@ on:
 permissions:
   contents: write
   issues: write
+  packages: write
 
 env:
   GH_TOKEN: ${{ github.token }}
+  IMAGE: ghcr.io/justswan/hyperdx
 
 # explicit shell adds -o pipefail; the implicit default is plain `bash -e`
 defaults:
@@ -91,7 +93,7 @@ jobs:
         # strict: any context mismatch fails the run instead of fuzzing auth code into place
         run: git -C hyperdx apply --verbose ../proxy-auth.patch
 
-      - name: build (no push)
+      - name: build
         working-directory: hyperdx
         env:
           DOCKER_BUILDKIT: "1"
@@ -102,7 +104,14 @@ jobs:
             --build-context hyperdx=./docker/hyperdx \
             --build-context api=./packages/api \
             --build-context app=./packages/app \
-            --tag hyperdx-proxyauth:"$VERSION"
+            --build-arg CODE_VERSION="$VERSION-proxyauth" \
+            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$IMAGE:$VERSION-proxyauth"
+
+      - name: push image
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$VERSION-proxyauth"
 
       - name: publish release
         run: |
